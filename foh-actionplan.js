@@ -138,7 +138,7 @@ function apP11Summary(st){
         li(buy, function(s){ return s.ready_by ? 'ready ' + apDate(s.ready_by) : 'no ready date'; }))
     + row(quote.length, (quote.some(apStepLate) || quote.some(function(s){ return !s.due_date; })) ? 'ap-p11-a' : 'ap-p11-g', 'Quotes not in yet', quote.length ? quote.map(function(s){ return apEsc(String(s.title).split(':')[0]) + ' (' + (s.due_date ? apDate(s.due_date) : 'no date') + ')'; }).join(' &middot; ') : 'all quotes are in', li(quote, due))
     + ((pdone.length || no.length) ? '<div class="ap-small ap-p11-foot">' + (pdone.length ? pdone.length + ' paid fix' + (pdone.length > 1 ? 'es' : '') + ' in place' : '') + (no.length ? (pdone.length ? ' &middot; ' : '') + no.length + ' said no' : '') + '</div>' : '')
-    + '<div class="ap-small ap-p11-foot">Over ' + apAed(AP_MONEY_LIMIT) + ' Amin says yes, under it Justin (to agree).</div></div>';
+    + '</div>';
 }
 var AP_P11_CSS = '.ap-p11{padding:6px 0}.ap-p11-top{font-family:var(--font-serif);font-size:20px;color:var(--vino);padding:6px 14px 2px}'
   + '.ap-p11-row{border-top:1px solid var(--border,#E6DFE0)}.ap-p11-row>summary{list-style:none;cursor:pointer;display:flex;gap:12px;align-items:center;padding:10px 14px}.ap-p11-row>summary::-webkit-details-marker{display:none}'
