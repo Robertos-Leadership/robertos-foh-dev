@@ -7,9 +7,12 @@
 // the old "as often as you like" rule do not lock anyone.
 //   me | start | answer | result | resume | abandon     staff, by Employee ID (foh_staff only)
 //   check (checker's Employee ID or app login) | approve | reopen (Admin app login) | board (manager app login)
+// The SOP test (Alessandro, 4 Dec 2026): topic "sops". Its questions are the checked ones in "SOPs & policies", each
+// position asked only about its own list. It has no check-then-approve gate: the Restaurant Manager (or an Admin)
+// switches it on and off himself (sop_setup | go_live), so it goes live when the training is done and not before.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { buildTopic, publicQ, isRight, QUESTIONS_PER_TEST, fixedTopic, passMark, validQ, AL } from "./gen.ts";
-import type { Data, Q, Dish } from "./gen.ts";
+import { buildTopic, publicQ, isRight, QUESTIONS_PER_TEST, fixedTopic, passMark, validQ, AL, sopTopic, sopCount, sopOk } from "./gen.ts";
+import type { Data, Q, Dish, SopDoc } from "./gen.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -121,8 +124,54 @@ function testQs(book: Book, menuId: string, set: WineSet, key: string, seed: num
   return buildTopic(scoped(book, menuId, set), key, seed, n);
 }
 // how many questions a topic's test has and how many pass it (the fixed Wine set is longer than 5)
-const sizeOf = (key: string, set: WineSet) => (key === "wine" && set.qs.length ? set.qs.length : QUESTIONS_PER_TEST);
-const sizing = (key: string, set: WineSet) => ({ n: sizeOf(key, set), need: passMark(sizeOf(key, set)) });
+const sizeOf = (key: string, set: WineSet, sop = SOP_N) => (key === "sops" ? sop : key === "wine" && set.qs.length ? set.qs.length : QUESTIONS_PER_TEST);
+const sizing = (key: string, set: WineSet, sop = SOP_N) => ({ n: sizeOf(key, set, sop), need: passMark(sizeOf(key, set, sop)) });
+
+// ---- the SOP test: each position's own questions, from the pages the managers checked in "SOPs & policies" ---------
+const SOP_N = 10;                               // questions in one SOP test (fewer only if a list holds fewer); pass = 80%
+// position -> list. The SAME rule as the sop function's grpOf(): a person is tested on the list they read and signed.
+function sopGrpOf(section: string, role: string): string | null {
+  const s = section.toLowerCase(), r = role.toLowerCase();
+  if (/management/.test(s)) return "manager";
+  if (/hostess|reception/.test(s)) return "host";
+  if (/head waiter/.test(s) || /supervisor/.test(r) && /restaurant/.test(s)) return "service_lead";
+  if (/waiter|waitress|restaurant/.test(s)) return "service";
+  if (/runner/.test(s)) return "runner";
+  if (/bar/.test(s)) {
+    if (/sommelier/.test(r)) return "sommelier";
+    if (/barista|barback/.test(r)) return "barista";
+    if (/supervisor/.test(r)) return "bar_lead";
+    return "bar";
+  }
+  if (/cashier/.test(s)) return "cashier";
+  if (/security/.test(s)) return "security";
+  return null;
+}
+const SOP_GRPS: [string, string][] = [["host", "Hostess and reservations"], ["service", "Dining room"], ["service_lead", "Head waiters and supervisors"], ["runner", "Runners"],
+  ["bar", "Bar"], ["bar_lead", "Bar supervisor"], ["sommelier", "Sommeliers"], ["barista", "Baristas and barbacks"], ["cashier", "Cashiers"], ["security", "Security"], ["manager", "Managers"]];
+const sopGrpName = (g: string) => (SOP_GRPS.find((x) => x[0] === g) || [g, g])[1];
+const SOP_FOLDER: Record<string, string> = { host: "Hostess", bar: "Bar", dining: "Dining room", gx: "Guest experience", rest_pol: "Restaurant policies", lounge_pol: "Lounge policies" };
+interface SopBook { pools: Record<string, (SopDoc & { folder: string })[]>; skip: string[] }
+async function sopBook(db: ReturnType<typeof sb>): Promise<SopBook> {
+  const [docs, map, set] = await Promise.all([
+    db.from("sop_docs").select("code,title,folder,questions").eq("active", true).eq("q_status", "checked").order("code").limit(1000),
+    db.from("sop_map").select("grp,code").order("code").limit(5000),
+    db.from("sop_settings").select("key,val").eq("key", "not_required"),
+  ]);
+  if (docs.error || map.error) throw new Error("sop book");
+  const byCode: Record<string, Row> = {}; (docs.data || []).forEach((d: Row) => (byCode[d.code] = d));
+  const pools: SopBook["pools"] = {};
+  (map.data || []).forEach((m: Row) => { const d = byCode[m.code]; if (d && sopCount([d as SopDoc]) > 0) (pools[m.grp] = pools[m.grp] || []).push(d as any); });
+  const raw = ((set.data || [])[0] || {}).val;
+  return { pools, skip: Array.isArray(raw) ? raw.map((x: unknown) => String(x ?? "").trim()).filter(Boolean) : [] };
+}
+// the list one person is tested on: none for people the SOPs are not asked of, or whose position has no list
+function sopGrp(book: SopBook, emp: unknown, section: unknown, role: unknown): string | null {
+  if (book.skip.some((x) => same(emp, x))) return null;
+  const g = sopGrpOf(String(section ?? ""), String(role ?? ""));
+  return g && (book.pools[g] || []).length ? g : null;
+}
+const sopSize = (book: SopBook, grp: string | null) => (grp ? Math.min(SOP_N, sopCount(book.pools[grp] || [])) : SOP_N);
 // ---- who is asking -------------------------------------------------------------------------------------------
 const same = (a: unknown, raw: string) => {
   const s = String(a ?? "").trim(); if (!s) return false; if (s === raw) return true;
@@ -196,11 +245,11 @@ function studyCards(book: Book, menuId: string, set: WineSet, key: string): Row[
 }
 
 // ---- who is asking: FOH staff only (the Kitchen's own Learning is separate) -------------------------------------
-async function fohStaff(db: ReturnType<typeof sb>, raw: string): Promise<{ name: string; role: string; id: string } | null> {
+async function fohStaff(db: ReturnType<typeof sb>, raw: string): Promise<{ name: string; role: string; id: string; section: string } | null> {
   raw = String(raw ?? "").trim(); if (!raw) return null;
-  const f = await db.from("foh_staff").select("name,emp_id,role").eq("active", true);
+  const f = await db.from("foh_staff").select("name,emp_id,role,section").eq("active", true);
   const hit = (f.data || []).find((s: Row) => same(s.emp_id, raw));
-  return hit ? { name: String(hit.name), role: String(hit.role ?? ""), id: String(hit.emp_id ?? "").trim() } : null;
+  return hit ? { name: String(hit.name), role: String(hit.role ?? ""), id: String(hit.emp_id ?? "").trim(), section: String(hit.section ?? "") } : null;
 }
 // the master codes open every module for viewing (Francesco's standing rule): 1212 and the personal codes checked in
 // the database. A master code READS (the team board); it never takes a test, checks or approves.
@@ -285,6 +334,7 @@ Deno.serve(async (req) => {
     const TOPICS: Row[] = topicsQ.data || [];
     const topicOf = (k: unknown) => TOPICS.find((t) => t.key === String(k ?? ""));
     const open = (t: Row) => t.built && t.status === "approved";
+    const SOPS = topicOf("sops");
 
     // ----------------------------------------------------------------- who am I, and what is on my list
     if (action === "me") {
@@ -297,19 +347,55 @@ Deno.serve(async (req) => {
         const need = await assigned(db, st.id);
         const ws = await wineSet(db);
         out.role = st.role;
-        out.topics = TOPICS.map((t) => ({ key: t.key, name: t.name, blurb: t.blurb, open: open(t), required: need.has(st.id + "|" + t.key), expires_months: t.expires_months, ...sizing(t.key, ws), ...stateOf(t, at.data || []), ...triesOf(t, at.data || [], sts) }));
+        // the SOP test is only on the list of people whose position has an SOP list
+        const sk = SOPS && SOPS.built ? await sopBook(db) : null;
+        const myGrp = sk ? sopGrp(sk, st.id, st.section, st.role) : null;
+        out.topics = TOPICS.filter((t) => !(t.key === "sops" && sk && !myGrp)).map((t) => ({ key: t.key, name: t.name, blurb: t.blurb, open: open(t), required: need.has(st.id + "|" + t.key), expires_months: t.expires_months,
+          ...(t.key === "sops" && myGrp ? { list: sopGrpName(myGrp), manual: true } : {}),
+          ...sizing(t.key, ws, sk ? sopSize(sk, myGrp) : SOP_N), ...stateOf(t, at.data || []), ...triesOf(t, at.data || [], sts) }));
       }
       // a checker (by job title) sees the topics waiting for their check; an Admin sees the ones waiting for approval
       const mayCheck = (t: Row) => !!((st && new RegExp(t.checker_re, "i").test(st.role)) || (au && new RegExp(t.checker_re, "i").test(au.title)));
       out.wine_editor = !!((st && /sommelier/i.test(st.role)) || (au && (au.admin || /sommelier/i.test(au.title))));
-      out.review = TOPICS.filter((t) => t.built).map((t) => ({ key: t.key, name: t.name, status: t.status, checker_for: t.checker_for, checked_by: t.checked_by, approved_by: t.approved_by,
-        mine: mayCheck(t), can_check: mayCheck(t) && t.status === "draft", can_approve: !!au?.admin && t.status === "checked", can_reopen: !!au?.admin && t.status !== "draft" })).filter((x) => x.can_check || x.can_approve || x.can_reopen || x.mine || (au && au.manager));
+      // the SOP test has no check-then-approve gate: its owner (or an Admin) switches it on and off (manual)
+      out.review = TOPICS.filter((t) => t.built).map((t) => (t.key === "sops"
+        ? { key: t.key, name: t.name, status: t.status, checker_for: t.checker_for, checked_by: t.checked_by, approved_by: t.approved_by, approved_at: t.approved_at,
+          mine: mayCheck(t), manual: true, can_live: mayCheck(t) || !!au?.admin, can_check: false, can_approve: false, can_reopen: false }
+        : { key: t.key, name: t.name, status: t.status, checker_for: t.checker_for, checked_by: t.checked_by, approved_by: t.approved_by,
+          mine: mayCheck(t), can_check: mayCheck(t) && t.status === "draft", can_approve: !!au?.admin && t.status === "checked", can_reopen: !!au?.admin && t.status !== "draft" })).filter((x: Row) => x.can_check || x.can_approve || x.can_reopen || x.can_live || x.mine || (au && au.manager));
       return json(out);
     }
 
     // ----------------------------------------------------------------- the gate: check, approve, reopen
+    // ----------------------------------------------------------------- the SOP test: what each position is asked, and the switch
+    if (action === "sop_setup" || action === "go_live") {
+      const t = SOPS; if (!t || !t.built) return json({ ok: false, error: "no_topic" });
+      const [st, au] = await Promise.all([fohStaff(db, emp), appUser(db, b.jwt)]);
+      const re = new RegExp(t.checker_re, "i");
+      const owner = st && re.test(st.role) ? st.name : au && (au.admin || re.test(au.title)) ? au.name : null;
+      const reader = owner || (au && au.manager ? au.name : null) || (!st ? await masterName(db, emp) : null);
+      if (!reader) return json({ ok: false, error: "not_manager" }, 403);
+      const book = await sopBook(db);
+      const sf = await db.from("foh_staff").select("emp_id,role,section,end_date,in_schedule").eq("active", true);
+      const count: Record<string, number> = {};
+      (sf.data || []).forEach((p: Row) => { if (p.end_date || p.in_schedule === false || !p.emp_id) return; const g = sopGrp(book, p.emp_id, p.section, p.role); if (g) count[g] = (count[g] || 0) + 1; });
+      const groups = SOP_GRPS.map(([g, name]) => { const docs = book.pools[g] || []; const q = sopCount(docs); const n = Math.min(SOP_N, q); return { grp: g, name, people: count[g] || 0, pages: docs.length, questions: q, n, need: passMark(n) }; });
+      if (action === "go_live") {
+        if (!owner) return json({ ok: false, error: "not_checker" }, 403);
+        const on = b.on === true, now = new Date().toISOString();
+        if (on && !groups.some((g) => g.people > 0 && g.n > 0)) return json({ ok: false, error: "not_ready" });
+        const v = on ? { status: "approved", checked_by: owner, checked_at: now, approved_by: owner, approved_at: now } : { status: "draft", checked_by: null, checked_at: null, approved_by: null, approved_at: null };
+        const up = await db.from("learn_topics").update(v).eq("key", "sops").select("status,approved_by,approved_at");
+        if (up.error || !up.data || !up.data[0]) return json({ ok: false, error: "db" }, 500);
+        Object.assign(t, up.data[0]);
+      }
+      return json({ ok: true, by: reader, can: !!owner, name: t.name, live: t.status === "approved", live_by: t.status === "approved" ? t.approved_by : null, live_at: t.status === "approved" ? t.approved_at : null,
+        owner: t.checker_for, groups, people: groups.reduce((s, g) => s + g.people, 0) });
+    }
+
     if (action === "check" || action === "approve" || action === "reopen") {
       const t = topicOf(b.topic); if (!t || !t.built) return json({ ok: false, error: "no_topic" });
+      if (t.key === "sops") return json({ ok: false, error: "state" });   // switched on and off with go_live, never through this gate
       const [st, au] = await Promise.all([fohStaff(db, emp), appUser(db, b.jwt)]);
       const re = new RegExp(t.checker_re, "i");
       if (action === "check") {
@@ -334,6 +420,15 @@ Deno.serve(async (req) => {
       const t = topicOf(b.topic); if (!t || !t.built) return json({ ok: false, error: "no_topic" });
       const [st, au] = await Promise.all([fohStaff(db, emp), appUser(db, b.jwt)]);
       const re = new RegExp(t.checker_re, "i");
+      if (t.key === "sops") {
+        // any manager may read a position's questions with the answers; a master code too (it only reads)
+        if (!((st && re.test(st.role)) || (au && au.manager) || (!st && (await masterName(db, emp))))) return json({ ok: false, error: "not_checker" }, 403);
+        const sk = await sopBook(db);
+        const g = SOP_GRPS.map((x) => x[0]).includes(String(b.grp ?? "")) ? String(b.grp) : "service";
+        const qs = sopTopic(sk.pools[g] || [], Math.floor(Math.random() * 4294967295), SOP_N);
+        return json({ ok: true, topic: t.key, topic_name: t.name, sop: true, grp: g, grp_name: sopGrpName(g), pages: (sk.pools[g] || []).length, questions: sopCount(sk.pools[g] || []),
+          review: qs.map((q) => ({ ...publicQ(q), correct: q.correct, note: q.note })) });
+      }
       if (!((st && re.test(st.role)) || (au && (au.admin || re.test(au.title))))) return json({ ok: false, error: "not_checker" }, 403);
       const book = await foodData();
       const menu = book.menus.find((m) => m.running && /a la carte/i.test(String(m.name))) || runningMenu(book);
@@ -429,19 +524,21 @@ Deno.serve(async (req) => {
       const mn = au ? null : await masterName(db, emp);
       if ((!au || !au.manager) && !mn) return json({ ok: false, error: "not_manager" }, 403);
       const [sf, at, need, sts] = await Promise.all([
-        db.from("foh_staff").select("name,emp_id,role").eq("active", true).order("name"),
+        db.from("foh_staff").select("name,emp_id,role,section").eq("active", true).order("name"),
         db.from("learn_attempts").select("emp_id,topic,started_at,finished_at,score,passed,total_ms").order("started_at").limit(5000),
         assigned(db),
         studiesOf(db),
       ]);
       const live = TOPICS.filter(open);
       const ws = await wineSet(db);
+      const sk = live.some((t) => t.key === "sops") ? await sopBook(db) : null;
       const rows = (sf.data || []).map((s: Row) => {
         const id = s.emp_id == null ? "" : String(s.emp_id).trim();
+        const g = sk && id ? sopGrp(sk, id, s.section, s.role) : null;
         const mine = id ? (at.data || []).filter((a: Row) => same(a.emp_id, id)) : [];
         const myStudy = id ? sts.filter((x: Row) => same(x.emp_id, id)) : [];
         return { name: s.name, role: s.role, emp: id || null, floor: onFloor(String(s.role ?? "")),
-          topics: live.map((t) => ({ key: t.key, required: !!id && need.has(id + "|" + t.key), ...sizing(t.key, ws), ...stateOf(t, mine), ...statsOf(t.key, mine), ...triesOf(t, mine, myStudy) })) };
+          topics: live.map((t) => ({ key: t.key, required: !!id && need.has(id + "|" + t.key), ...(t.key === "sops" && !g ? { na: true } : {}), ...sizing(t.key, ws, sk ? sopSize(sk, g) : SOP_N), ...stateOf(t, mine), ...statsOf(t.key, mine), ...triesOf(t, mine, myStudy) })) };
       }).filter((r: Row) => r.floor || r.topics.some((t: Row) => t.required || t.state !== "not_yet" || t.open));
       return json({ ok: true, by: au ? au.name : mn, can_assign: !!au?.manager, topics: live.map((t) => ({ key: t.key, name: t.name })), rows, waiting: TOPICS.filter((t) => t.built && !open(t)).map((t) => ({ key: t.key, name: t.name, status: t.status })) });
     }
@@ -499,8 +596,9 @@ Deno.serve(async (req) => {
       const t = topicOf(b.topic); if (!t || !open(t)) return json({ ok: false, error: "no_topic" });
       const want = (Array.isArray(b.who) ? b.who : [b.who]).map((x: unknown) => String(x ?? "").trim()).filter(Boolean).slice(0, 300);
       if (!want.length) return json({ ok: false, error: "no_emp" });
-      const sf = await db.from("foh_staff").select("emp_id").in("emp_id", want);
-      const ids = [...new Set((sf.data || []).map((r: Row) => String(r.emp_id).trim()))];
+      const sf = await db.from("foh_staff").select("emp_id,role,section").in("emp_id", want);
+      const sk = t.key === "sops" && b.on ? await sopBook(db) : null;
+      const ids = [...new Set((sf.data || []).filter((r: Row) => !sk || sopGrp(sk, r.emp_id, r.section, r.role)).map((r: Row) => String(r.emp_id).trim()))];
       if (!ids.length) return json({ ok: false, error: "no_emp" });
       const now = new Date().toISOString();
       const up = await db.from("learn_required").upsert(ids.map((id) => ({ emp_id: id, topic: t.key, required: !!b.on, by: au.name, at: now })), { onConflict: "emp_id,topic" });
@@ -527,6 +625,15 @@ Deno.serve(async (req) => {
       if (!open(t)) return json({ ok: false, error: "coming_soon" });   // nothing unchecked reaches the team
       {
         if ((await triesNow(db, st.id, t)).locked) return json({ ok: false, error: "study_first", topic: t.key });
+      }
+      if (t.key === "sops") {
+        const sk = await sopBook(db); const g = sopGrp(sk, st.id, st.section, st.role);
+        if (!g) return json({ ok: false, error: "no_sop_list" });
+        const qs = sopTopic(sk.pools[g], Math.floor(Math.random() * 4294967295), SOP_N);
+        if (!qs.length || qs.length !== sopSize(sk, g)) return json({ ok: false, error: "not_ready" });
+        const ins = await db.from("learn_attempts").insert({ emp_id: st.id || emp, name: st.name, role: st.role, topic: t.key, qs }).select("*").single();
+        if (ins.error) { console.log("learn insert", ins.error.message); return json({ ok: false, error: "db" }, 500); }
+        return json(frame(ins.data, t, false));
       }
       const book = await foodData();
       const menu = book.menus.find((m) => m.running && /a la carte/i.test(String(m.name))) || runningMenu(book);
@@ -577,10 +684,20 @@ Deno.serve(async (req) => {
     if (action === "study") {
       const t = topicOf(b.topic); if (!t) return json({ ok: false, error: "no_topic" });
       if (!open(t)) return json({ ok: false, error: "coming_soon" });
-      const book = await foodData();
-      const menu = book.menus.find((m) => m.running && /a la carte/i.test(String(m.name))) || runningMenu(book);
-      if (!menu) return json({ ok: false, error: "not_ready" });
-      const cards = studyCards(book, menu.id, await wineSet(db), t.key);
+      let cards: Row[] = []; let menuName = "";
+      if (t.key === "sops") {
+        // one card per page of the person's own list: the lines of the SOP its questions are about
+        const sk = await sopBook(db); const g = sopGrp(sk, st.id, st.section, st.role);
+        if (!g) return json({ ok: false, error: "no_sop_list" });
+        cards = sk.pools[g].slice().sort((x, y) => String(x.folder).localeCompare(String(y.folder)) || x.title.localeCompare(y.title)).map((d) => ({ title: d.title, sub: SOP_FOLDER[d.folder] || "",
+          parts: (d.questions as any[]).filter(sopOk).map((q) => [String(q[0]), String(q[2] ?? "").trim() || String(q[1][0])]) }));
+        menuName = sopGrpName(g);
+      } else {
+        const book = await foodData();
+        const menu = book.menus.find((m) => m.running && /a la carte/i.test(String(m.name))) || runningMenu(book);
+        if (!menu) return json({ ok: false, error: "not_ready" });
+        cards = studyCards(book, menu.id, await wineSet(db), t.key); menuName = menu.name;
+      }
       if (!cards.length) return json({ ok: false, error: "not_ready" });
       // one walk-through at a time: an open one (same topic, same number of cards, not stale) carries on
       const o = await db.from("learn_study").select("*").in("emp_id", idForms(st.id)).eq("topic", t.key).is("finished_at", null).order("started_at", { ascending: false }).limit(1);
@@ -590,7 +707,7 @@ Deno.serve(async (req) => {
         if (ins.error) { console.log("learn study insert", ins.error.message); return json({ ok: false, error: "db" }, 500); }
         row = ins.data;
       }
-      return json({ ok: true, study: row!.id, topic: t.key, topic_name: t.name, menu: menu.name, min_ms: STUDY_MS, cards });
+      return json({ ok: true, study: row!.id, topic: t.key, topic_name: t.name, menu: menuName, min_ms: STUDY_MS, cards });
     }
     if (action === "study_done") {
       const got = await db.from("learn_study").select("*").eq("id", String(b.study ?? "")).limit(1);
