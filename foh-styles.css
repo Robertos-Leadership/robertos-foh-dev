@@ -2076,7 +2076,7 @@
   .sch-grid th.sch-th-today{background:var(--oliva);color:var(--cream)}
   .sch-grid th.sch-th-role{min-width:120px;text-align:left;padding-left:8px}
   .sch-grid td{padding:4px 4px;border:1px solid var(--sabbia-dark);vertical-align:middle;text-align:center}
-  .sch-grid td.sch-td-name{text-align:left;padding:6px 12px;background:var(--sabbia-light);font-size:13px;color:var(--ink);font-weight:600;position:sticky;left:0;white-space:nowrap}
+  .sch-grid td.sch-td-name{text-align:left;padding:6px 12px;background:var(--sabbia-light);font-size:13px;color:var(--ink);font-weight:600;position:sticky;left:0;z-index:1;white-space:nowrap}
   .sch-grid td.sch-td-role{text-align:left;padding:4px 8px;background:var(--sabbia-light);font-size:11px;color:var(--vino-light);white-space:nowrap}
   .sch-grid tr.sch-station-hdr td{background:var(--vino);color:var(--cream);font-size:10px;letter-spacing:2px;text-transform:uppercase;padding:6px 12px;font-weight:700}
   .sch-grid tr:hover td:not(.sch-td-name){filter:brightness(.97)}
