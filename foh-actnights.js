@@ -19,7 +19,7 @@ var AN_NAMES = { 'lemon r.potato':'Lemon', 'mustard r.potato':'Mustard', 'paprik
 
 function anNice(n){
   if(AN_NAMES[n]) return AN_NAMES[n];
-  var s = String(n||'').replace(/^(SB|BR)\s+/,'').replace(/^Piz(?=[A-Z])/,'Pizza ').replace(/\s+GL$/,' (glass)').replace(/\s+Bot$/,' (bottle)').replace(/\s+Jc$/,' juice');
+  var s = String(n||'').replace(/^(SB|BR)\s+/,'').replace(/^Piz(?=[A-Z])/,'Pizza ').replace(/\s+GL$/,' (glass)').replace(/\s+Bot$/,' (bottle)').replace(/\s+Jc$/,' juice').replace(/^Fr\./,'Fresh ');
   return s.replace(/([a-z])([A-Z])/g,'$1 $2').trim();
 }
 async function anLoad(){
