@@ -3109,7 +3109,7 @@ function peCalTidyRow(e, removed){
     '<span style="flex:1;font-size:12.5px;color:#2C1810;line-height:1.35"><b>'+peEsc(e.client_name||e.company||'Unnamed')+'</b>'+
       ' · '+peEsc(peDLabel(e.event_date))+(e.guests?' · '+e.guests+' guests':'')+
       (lr && !removed ? '<br><span style="font-size:11px;color:#4F4535">'+peEsc(lr)+'</span>' : '')+
-      (removed && e.removed_by ? '<br><span style="font-size:11px;color:#4F4535">Taken off by '+peEsc(e.removed_by)+(e.removed_at?' · '+peEsc(peDLabel(e.removed_at)):'')+'</span>' : '')+'</span>'+
+      (removed && e.removed_by ? '<br><span style="font-size:11px;color:#4F4535">Deleted by '+peEsc(e.removed_by)+(e.removed_at?' · '+peEsc(peDLabel(e.removed_at)):'')+'</span>' : '')+'</span>'+
     (removed
       ? '<button class="pe-btn sec sm" onclick="peCalRestore(\''+e.id+'\')">Put back</button>'
       : '<span class="pe-pill '+pm.pill+'" style="flex:none;white-space:nowrap">'+peEsc(peStatusLabel(e))+'</span>')+
@@ -3593,7 +3593,7 @@ function peRenderEvent(){
   h += '<div class="pe-top"><span style="display:flex;align-items:center;gap:8px">'+
        '<span class="pe-tab" onclick="peGo(\''+bt.view+'\')">‹ Back to '+bt.label+'</span>'+
        (bt.view!=='list'?'<span class="pe-tab" onclick="peGo(\'list\')">⌂ Events home</span>':'')+'</span>'+
-       '<span style="display:flex;align-items:center;gap:8px">'+(ce?'<span class="pe-tab" onclick="peGo(\'guidedevent\',\''+e.id+'\')">Walk me through it</span>':'')+
+       '<span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">'+(ce?'<span class="pe-tab" onclick="peGo(\'guidedevent\',\''+e.id+'\')">Walk me through it</span><span class="pe-tab" onclick="peDeleteEvent(\''+e.id+'\')">Delete event</span>':'')+
        '<span class="pe-pill '+m.pill+'" style="font-size:12px">'+peStatusLabel(e)+'</span></span></div>';
   h += peViewBanner();
 
